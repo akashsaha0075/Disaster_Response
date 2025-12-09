@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Responder Device - Live Map</title>
+
+    <link rel="stylesheet"
+          href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+        }
+        #map {
+            height: 100vh;
+            width: 100vw;
+        }
+        #info-box {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            z-index: 1000;
+            background: white;
+            padding: 10px 15px;
+            border-radius: 6px;
+            box-shadow: 0 0 10px rgba(0,0,0,0.25);
+        }
+    </style>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+</head>
+<body>
+
+<div id="info-box">
+    <strong>Responder Device</strong><br>
+    ID: <span id="rid">?</span><br>
+    WS: <span id="ws_status" style="color:red">Disconnected</span>
+</div>
+
+<div id="map"></div>
+
+<script>
+    //---------------------------------------------------------
+    // 1. Get responder ID from URL: ?id=1
+    //---------------------------------------------------------
+    const params = new URLSearchParams(window.location.search);
+    const responderId = params.get("id") || "1";
+    document.getElementById("rid").innerText = responderId;
+
+
+    //---------------------------------------------------------
+    // 2. Initialize map
+    //---------------------------------------------------------
+    const map = L.map("map").setView([23.8103, 90.4125], 12);
+
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 19
+    }).addTo(map);
+
+    let responderMarker = null;
+    let reporterMarker = null;
+    let routeLine = null;
+
+
+    //---------------------------------------------------------
+    // 3. Connect WebSocket /ws/responder/{id}
+    //---------------------------------------------------------
+    const ws = new WebSocket(`ws://localhost:9000/ws/responder/${responderId}`);
+
+    ws.onopen = () => {
+        document.getElementById("ws_status").innerHTML =
+            "<span style='color:green'>Connected</span>";
+    };
+
+    ws.onclose = () => {
+        document.getElementById("ws_status").innerHTML =
+            "<span style='color:red'>Disconnected</span>";
+    };
+
+    ws.onmessage = (event) => {
+        const data = JSON.parse(event.data);
+
+        // Reporter location → show on map
+        if (data.type === "reporter_location") {
+
+            const { lat, lon } = data;
+
+            if (!reporterMarker) {
+                reporterMarker = L.marker([lat, lon], {
+                    title: "Reporter"
+                }).addTo(map);
+            } else {
+                reporterMarker.setLatLng([lat, lon]);
+            }
+        }
+
+        // Route update
+        if (data.type === "route_update") {
+            drawRoute(data.route);
+        }
+    };
+
+
+    //---------------------------------------------------------
+    // 4. Send responder GPS to backend
+    //---------------------------------------------------------
+    function sendResponderLocation(lat, lon) {
+        ws.send(JSON.stringify({
+            type: "responder_location",
+            id: responderId,
+            lat,
+            lon
+        }));
+    }
+
+
+    //---------------------------------------------------------
+    // 5. Update marker on map
+    //---------------------------------------------------------
+    function updateResponderMarker(lat, lon) {
+
+        if (!responderMarker) {
+            responderMarker = L.marker([lat, lon], {
+                title: "Responder"
+            }).addTo(map);
+        } else {
+            responderMarker.setLatLng([lat, lon]);
+        }
+    }
+
+
+    //---------------------------------------------------------
+    // 6. Draw route between responder → reporter
+    //---------------------------------------------------------
+    function drawRoute(pts) {
+        if (routeLine) {
+            map.removeLayer(routeLine);
+        }
+        routeLine = L.polyline(pts, { color: "green" }).addTo(map);
+        map.fitBounds(routeLine.getBounds());
+    }
+
+
+    //---------------------------------------------------------
+    // 7. Start GPS tracking
+    //---------------------------------------------------------
+    function startGPS() {
+        if (!navigator.geolocation) {
+            alert("GPS not supported.");
+            return;
+        }
+
+        navigator.geolocation.watchPosition(pos => {
+
+            const lat = pos.coords.latitude;
+            const lon = pos.coords.longitude;
+
+            updateResponderMarker(lat, lon);
+            sendResponderLocation(lat, lon);
+
+        }, err => console.error("GPS Error:", err), {
+            enableHighAccuracy: true
+        });
+    }
+
+    startGPS();
+
+</script>
+
+</body>
+</html>

@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Reporter Dashboard</title>
+    <meta charset="utf-8">
+
+    <!-- Leaflet -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.3/dist/leaflet.css" />
+
+    <!-- Routing Machine -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet-routing-machine/dist/leaflet-routing-machine.css" />
+    
+    <style>
+        body { margin:0; padding:0; display:flex; height:100vh; font-family:Arial; }
+        #chat { width:35%; padding:10px; overflow-y:auto; border-right:2px solid #ccc; }
+        #map { width:65%; height:100%; }
+        .msg-user { background:#cce5ff; margin:8px; padding:10px; border-radius:10px; width:80%; }
+        .msg-bot { background:#eee; margin:8px; padding:10px; border-radius:10px; width:80%; }
+        #inputBox { position:absolute; bottom:0; left:0; width:35%; padding:10px; background:#fff; }
+        #msgText { width:75%; padding:10px; }
+        #sendBtn { padding:10px; }
+    </style>
+</head>
+
+<body>
+
+<div id="chat"></div>
+
+<div id="inputBox">
+    <input id="msgText" placeholder="Describe your emergency..." />
+    <button id="sendBtn">Send</button>
+</div>
+
+<div id="map"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.3/dist/leaflet.js"></script>
+
+<!-- Routing Machine -->
+<script src="https://unpkg.com/leaflet-routing-machine/dist/leaflet-routing-machine.js"></script>
+
+
+<script>
+
+let map = L.map("map").setView([23.8103, 90.4125], 12);
+
+let reporterMarker = null;
+let responderMarker = null;
+let routingControl = null;
+
+L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    attribution: "© OSM Contributors"
+}).addTo(map);
+
+// Chat log
+function addMsg(text, sender="bot") {
+    let div = document.createElement("div");
+    div.className = sender === "user" ? "msg-user" : "msg-bot";
+    div.innerText = text;
+    document.getElementById("chat").appendChild(div);
+}
+
+// Get reporter browser location
+let reporterLat = null;
+let reporterLon = null;
+
+navigator.geolocation.getCurrentPosition(pos => {
+    reporterLat = pos.coords.latitude;
+    reporterLon = pos.coords.longitude;
+
+    reporterMarker = L.marker([reporterLat, reporterLon]).addTo(map)
+        .bindPopup("You are here").openPopup();
+
+    map.setView([reporterLat, reporterLon], 14);
+});
+
+// Handle SEND
+document.getElementById("sendBtn").onclick = async function() {
+
+    const msg = document.getElementById("msgText").value.trim();
+    if (!msg) return;
+
+    addMsg(msg, "user");
+
+    /** ----------- CALL /geocode (AI RESPONSE) ---------- **/
+    let r = await fetch("/geocode", {
+        method: "POST",
+        headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({ text: msg })
+    });
+
+    let g = await r.json();
+
+    // Fix undefined issue
+    addMsg(g.reply || "AI could not understand.");
+
+    /** ----------- CALL /report ---------- **/
+    let rpt = await fetch("/report", {
+        method:"POST",
+        headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({
+            reporter_id: 1,
+            message: msg,
+            lat: reporterLat,
+            lon: reporterLon
+        })
+    });
+
+    let result = await rpt.json();
+    console.log(result);
+
+    if (result.assigned_responder) {
+        addMsg("Responder Assigned: " + result.assigned_responder.name);
+
+        let lat = result.assigned_responder.lat;
+        let lon = result.assigned_responder.lon;
+
+        if (responderMarker)
+            map.removeLayer(responderMarker);
+
+        responderMarker = L.marker([lat, lon]).addTo(map)
+            .bindPopup("Responder");
+
+        /** ----------- REAL ROAD ROUTE USING OSRM ---------- **/
+        if (routingControl)
+            map.removeControl(routingControl);
+
+        routingControl = L.Routing.control({
+            waypoints: [
+                L.latLng(reporterLat, reporterLon),
+                L.latLng(lat, lon)
+            ],
+            lineOptions: { addWaypoints: false },
+            routeWhileDragging: false,
+            draggableWaypoints: false,
+            show: false
+        }).addTo(map);
+
+        connectWebsocket(result.incident_id);
+    }
+};
+
+function connectWebsocket(incidentId) {
+    let ws = new WebSocket(`ws://${location.host}/ws/reporter/${incidentId}`);
+
+    ws.onmessage = event => {
+        let data = JSON.parse(event.data);
+
+        if (data.type === "responder_position") {
+
+            if (responderMarker)
+                map.removeLayer(responderMarker);
+
+            responderMarker = L.marker([data.lat, data.lon]).addTo(map);
+
+            if (routingControl)
+                map.removeControl(routingControl);
+
+            /** UPDATE ROUTE LIVE **/
+            routingControl = L.Routing.control({
+                waypoints: [
+                    L.latLng(reporterLat, reporterLon),
+                    L.latLng(data.lat, data.lon)
+                ],
+                lineOptions: { addWaypoints: false },
+                routeWhileDragging: false,
+                draggableWaypoints: false,
+                show: false
+            }).addTo(map);
+        }
+    };
+}
+</script>
+
+</body>
+</html>
